@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -22,6 +23,7 @@ import java.net.URL
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : Activity() {
@@ -106,7 +108,11 @@ class MainActivity : Activity() {
         frame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(22), dp(28)) })
         setContentView(frame)
         render()
-        if (prefs.getString("nombre", "").isNullOrEmpty()) pedirNombre()
+        if (prefs.getString("nombre", "").isNullOrEmpty() || prefs.getString("plataformas", "").isNullOrEmpty()) {
+            pedirNombre()
+        } else {
+            revisarSaludoPorHora()
+        }
     }
 
     override fun onBackPressed() {
@@ -133,7 +139,7 @@ class MainActivity : Activity() {
         saveChat()
     }
 
-    private fun historialRecienteJson(maxItems: Int = 12): JSONArray {
+    private fun historialRecienteJson(maxItems: Int = 6): JSONArray {
         val inicio = (chatHist.length() - maxItems).coerceAtLeast(0)
         val arr = JSONArray()
         for (i in inicio until chatHist.length()) {
@@ -166,7 +172,9 @@ class MainActivity : Activity() {
         val neto7 = ing7 - gas7
         val porHoraHoy = if (hHoy > 0) m(netoHoy / hHoy) else "N/A"
         val porHora7 = if (h7 > 0) m(neto7 / h7) else "N/A"
-        return "HOY: neto ${m(netoHoy)}, ingresos ${m(ingHoy)}, gastos ${m(gasHoy)}, horas ${"%.1f".format(hHoy)}, $/h $porHoraHoy | " +
+        val plats = prefs.getString("plataformas", "") ?: ""
+        val prefPlat = if (plats.isNotEmpty()) "PLATAFORMAS: $plats | " else ""
+        return prefPlat + "HOY: neto ${m(netoHoy)}, ingresos ${m(ingHoy)}, gastos ${m(gasHoy)}, horas ${"%.1f".format(hHoy)}, $/h $porHoraHoy | " +
             "7 DIAS: neto ${m(neto7)}, ingresos ${m(ing7)}, gastos ${m(gas7)}, horas ${"%.1f".format(h7)}, $/h $porHora7"
     }
 
@@ -331,7 +339,7 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val c = URL(url).openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
                 c.setRequestProperty("content-type", "application/json")
                 c.setRequestProperty("x-app-token", tok)
                 val payload = JSONObject()
@@ -339,6 +347,7 @@ class MainActivity : Activity() {
                     .put("today", LocalDate.now().toString())
                     .put("resumen", resumenActualTexto())
                     .put("nombre", prefs.getString("nombre", "") ?: "")
+                    .put("plataformas", prefs.getString("plataformas", "") ?: "")
                 c.outputStream.use { it.write(payload.toString().toByteArray()) }
                 val code = c.responseCode
                 val body = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
@@ -370,14 +379,14 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun enviarChat(mensaje: String, ok: (String) -> Unit, fail: (String) -> Unit) {
+    private fun enviarChat(mensaje: String, ok: (String, JSONObject?) -> Unit, fail: (String) -> Unit) {
         val url = prefs.getString("url", "") ?: ""
         val tok = prefs.getString("tok", "") ?: ""
         if (url.isEmpty() || tok.isEmpty()) { fail("Primero pon la dirección y la clave en Ajustes (el engranaje de arriba)."); return }
         Thread {
             try {
                 val c = URL(url).openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
                 c.setRequestProperty("content-type", "application/json")
                 c.setRequestProperty("x-app-token", tok)
                 val payload = JSONObject()
@@ -386,7 +395,8 @@ class MainActivity : Activity() {
                     .put("today", LocalDate.now().toString())
                     .put("resumen", resumenActualTexto())
                     .put("nombre", prefs.getString("nombre", "") ?: "")
-                    .put("history", historialRecienteJson(12))
+                    .put("plataformas", prefs.getString("plataformas", "") ?: "")
+                    .put("history", historialRecienteJson(6))
                 c.outputStream.use { it.write(payload.toString().toByteArray()) }
                 val code = c.responseCode
                 val body = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
@@ -394,11 +404,49 @@ class MainActivity : Activity() {
                 val obj = JSONObject(body)
                 val reply = obj.optString("reply", obj.optString("mensaje_mentor", obj.optString("message", ""))).trim()
                 if (reply.isEmpty()) throw Exception("El servidor respondió vacío en modo chat.")
-                runOnUiThread { ok(reply) }
+                val prop = obj.optJSONObject("propuesta") ?: obj.optJSONObject("accion_propuesta")
+                runOnUiThread { ok(reply, prop) }
             } catch (e: Exception) {
                 runOnUiThread { fail(e.message ?: "Error de conexión") }
             }
         }.start()
+    }
+
+    private fun guardarDesdeChat(prop: JSONObject) {
+        val tipo = prop.optString("tipo", prop.optString("accion", "registrar"))
+        val platDef = (prefs.getString("plataformas", "") ?: "").split(",").map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "Otra"
+        val fechaStr = try { LocalDate.parse(prop.optString("fecha")).toString() } catch (e: Exception) { LocalDate.now().toString() }
+        val platStr = prop.optString("plataforma", platDef).trim().ifEmpty { platDef }.take(20)
+        val horasVal = prop.optDouble("horas", 0.0).coerceAtLeast(0.0)
+        val ingVal = prop.optDouble("ingreso", 0.0).coerceAtLeast(0.0)
+        val gastosArr = JSONArray()
+        val rawGastos = prop.optJSONArray("gastos")
+        if (rawGastos != null) {
+            for (j in 0 until rawGastos.length()) {
+                val g = rawGastos.getJSONObject(j)
+                val mo = g.optDouble("monto", 0.0).coerceAtLeast(0.0)
+                if (mo > 0.0) gastosArr.put(JSONObject().put("categoria", g.optString("categoria", "otro").lowercase()).put("monto", mo))
+            }
+        } else {
+            val gMonto = prop.optDouble("gasto", prop.optDouble("monto_gasto", 0.0)).coerceAtLeast(0.0)
+            if (gMonto > 0.0) {
+                val gCat = prop.optString("categoria", prop.optString("categoria_gasto", "otro")).lowercase().ifEmpty { "otro" }
+                gastosArr.put(JSONObject().put("categoria", gCat).put("monto", gMonto))
+            }
+        }
+        if (ingVal <= 0.0 && gastosArr.length() == 0) return
+        val nuevoReg = JSONObject()
+            .put("fecha", fechaStr)
+            .put("plataforma", platStr)
+            .put("horas", horasVal)
+            .put("ingreso", ingVal)
+            .put("gastos", gastosArr)
+        if (tipo == "editar_ultimo" && datos.length() > 0) {
+            datos.put(datos.length() - 1, nuevoReg)
+        } else {
+            datos.put(nuevoReg)
+        }
+        save()
     }
 
     private fun renderChat() {
@@ -453,13 +501,14 @@ class MainActivity : Activity() {
             estadoChat.setTextColor(MUTE)
             btnEnviar.isEnabled = false
             render()
-            enviarChat(texto, { respuesta ->
+            enviarChat(texto, { respuesta, propSugerida ->
+                if (propSugerida != null) {
+                    guardarDesdeChat(propSugerida)
+                }
                 agregarMensajeChat("assistant", respuesta)
                 render()
             }, { err ->
-                estadoChat.text = err
-                estadoChat.setTextColor(OUT)
-                btnEnviar.isEnabled = true
+                agregarMensajeChat("assistant", "No pude responder ahorita: $err")
                 render()
             })
         }
@@ -501,12 +550,73 @@ class MainActivity : Activity() {
     private fun pedirNombre() {
         val box = col().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
         box.addView(tv("Hola, ¿cómo te llamas?", 18f, INK, true))
-        val et = campo("Tu nombre")
+        val et = campo("Tu nombre", prefs.getString("nombre", "") ?: "")
         box.addView(et, lp(top = 12))
+        box.addView(tv("¿Con qué plataforma o servicio trabajas?", 15f, MUTE, true), lp(top = 12))
+        val opciones = listOf("inDrive", "Uber", "DiDi", "Rappi", "Domicilios / Mensajeros", "Tienda")
+        val guardadas = (prefs.getString("plataformas", "") ?: "").split(",").map { it.trim().lowercase() }.toSet()
+        val checks = mutableListOf<CheckBox>()
+        for (op in opciones) {
+            val cb = CheckBox(this).apply {
+                text = op; setTextColor(INK); textSize = 14f
+                isChecked = guardadas.contains(op.lowercase())
+            }
+            checks.add(cb)
+            box.addView(cb, lp(top = 2))
+        }
+        val extraEt = campo("Otra plataforma o servicio (opcional)", "")
+        box.addView(extraEt, lp(top = 8))
         val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
         box.addView(pill("Continuar", ACC, BG) {
-            prefs.edit().putString("nombre", et.text.toString().trim()).apply(); dlg.dismiss(); render()
+            val elegidas = checks.filter { it.isChecked }.map { it.text.toString() }.toMutableList()
+            val extra = extraEt.text.toString().trim()
+            if (extra.isNotEmpty()) elegidas.add(extra)
+            val platsStr = elegidas.joinToString(", ")
+            prefs.edit()
+                .putString("nombre", et.text.toString().trim())
+                .putString("plataformas", platsStr)
+                .apply()
+            dlg.dismiss()
+            render()
+            revisarSaludoPorHora()
         }, lp(top = 14))
+        dlg.window?.setBackgroundDrawable(rd(CARD, 24))
+        dlg.show()
+    }
+
+    private fun revisarSaludoPorHora() {
+        val hora = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val franja = when {
+            hora in 6..11 -> "manana"
+            hora in 12..15 -> "mediodia"
+            hora in 16..21 -> "tarde"
+            else -> return
+        }
+        val claveHoy = "${LocalDate.now()}_$franja"
+        if (prefs.getString("ultima_franja_saludo", "") == claveHoy) return
+        prefs.edit().putString("ultima_franja_saludo", claveHoy).apply()
+
+        val nombre = (prefs.getString("nombre", "") ?: "").ifEmpty { "parcero" }
+        val plats = (prefs.getString("plataformas", "") ?: "").ifEmpty { "tu servicio" }
+        val mensaje = when (franja) {
+            "manana" -> if (hora >= 9) {
+                "Hola $nombre, ya son las $hora:00. ¿Cómo vas arrancando hoy en $plats?"
+            } else {
+                "Buenos días $nombre, listo para moverte en $plats."
+            }
+            "mediodia" -> "Hola $nombre, ya es mediodía. ¿Vas a almorzar y recargar para seguir en la tarde en $plats?"
+            else -> "Hola $nombre, ya cayó la tarde. ¿Cómo nos fue hoy en $plats? Anota cómo vas para ver el cierre."
+        }
+        val box = col().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
+        box.addView(tv("Chequeo del día", 18f, INK, true))
+        box.addView(tv(mensaje, 15f, INK), lp(top = 10))
+        val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
+        box.addView(pill("Abrir chat", ACC, BG) { dlg.dismiss(); vista = "chat"; render() }, lp(top = 14))
+        box.addView(pill("Registrar jornada", CARD, INK) { dlg.dismiss(); abrirRegistro() }, lp(top = 8))
+        box.addView(tv("Cerrar", 14f, MUTE).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(2))
+            setOnClickListener { dlg.dismiss() }
+        }, lp(top = 4))
         dlg.window?.setBackgroundDrawable(rd(CARD, 24))
         dlg.show()
     }
@@ -515,13 +625,18 @@ class MainActivity : Activity() {
         val box = col().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
         box.addView(tv("Ajustes", 18f, INK, true))
         val n = campo("Tu nombre", prefs.getString("nombre", "") ?: "")
+        val pl = campo("Plataformas / servicios", prefs.getString("plataformas", "") ?: "")
         val u = campo("Dirección del Worker", prefs.getString("url", "") ?: "")
         val t = campo("Clave de la app (APP_TOKEN)", prefs.getString("tok", "") ?: "")
-        box.addView(n, lp(top = 12)); box.addView(u, lp(top = 8)); box.addView(t, lp(top = 8))
+        box.addView(n, lp(top = 12)); box.addView(pl, lp(top = 8)); box.addView(u, lp(top = 8)); box.addView(t, lp(top = 8))
         val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
         box.addView(pill("Guardar", ACC, BG) {
-            prefs.edit().putString("nombre", n.text.toString().trim()).putString("url", u.text.toString().trim())
-                .putString("tok", t.text.toString().trim()).apply()
+            prefs.edit()
+                .putString("nombre", n.text.toString().trim())
+                .putString("plataformas", pl.text.toString().trim())
+                .putString("url", u.text.toString().trim())
+                .putString("tok", t.text.toString().trim())
+                .apply()
             dlg.dismiss(); render()
         }, lp(top = 14))
         dlg.window?.setBackgroundDrawable(rd(CARD, 24))
