@@ -27,8 +27,9 @@ import java.util.Locale
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("cuentas", Context.MODE_PRIVATE) }
     private var datos = JSONArray()
-    private var pend = JSONArray()
+    private var chatHist = JSONArray()
     private var periodo = "hoy"
+    private var vista = "home" // "home" o "chat"
     private val cop = NumberFormat.getCurrencyInstance(Locale("es", "CO")).apply { maximumFractionDigits = 0 }
     private val es = Locale("es", "CO")
     private val BG = 0xFF0F1418.toInt()
@@ -41,6 +42,7 @@ class MainActivity : Activity() {
     private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     private val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
     private lateinit var content: LinearLayout
+    private var fabBtn: TextView? = null
 
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
     private fun m(n: Double): String = cop.format(n)
@@ -90,6 +92,7 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         datos = try { JSONArray(prefs.getString("datos", "[]")) } catch (e: Exception) { JSONArray() }
+        chatHist = try { JSONArray(prefs.getString("chat_hist", "[]")) } catch (e: Exception) { JSONArray() }
         val frame = FrameLayout(this).apply { setBackgroundColor(BG) }
         content = col().apply { setPadding(dp(20), dp(44), dp(20), dp(110)) }
         frame.addView(ScrollView(this).apply { addView(content) })
@@ -99,13 +102,73 @@ class MainActivity : Activity() {
             elevation = dp(8).toFloat()
             setOnClickListener { abrirRegistro() }
         }
+        fabBtn = fab
         frame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(22), dp(28)) })
         setContentView(frame)
         render()
         if (prefs.getString("nombre", "").isNullOrEmpty()) pedirNombre()
     }
 
+    override fun onBackPressed() {
+        if (vista == "chat") {
+            vista = "home"
+            render()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     private fun save() { prefs.edit().putString("datos", datos.toString()).apply() }
+    private fun saveChat() { prefs.edit().putString("chat_hist", chatHist.toString()).apply() }
+
+    private fun agregarMensajeChat(rol: String, texto: String) {
+        val limpio = texto.trim()
+        if (limpio.isEmpty()) return
+        chatHist.put(JSONObject().put("rol", rol).put("texto", limpio).put("fecha", LocalDate.now().toString()))
+        while (chatHist.length() > 80) {
+            val nuevo = JSONArray()
+            for (i in 1 until chatHist.length()) nuevo.put(chatHist.get(i))
+            chatHist = nuevo
+        }
+        saveChat()
+    }
+
+    private fun historialRecienteJson(maxItems: Int = 12): JSONArray {
+        val inicio = (chatHist.length() - maxItems).coerceAtLeast(0)
+        val arr = JSONArray()
+        for (i in inicio until chatHist.length()) {
+            val item = chatHist.getJSONObject(i)
+            arr.put(JSONObject().put("role", item.optString("rol", "user")).put("text", item.optString("texto", "")))
+        }
+        return arr
+    }
+
+    private fun resumenActualTexto(): String {
+        val hoy = LocalDate.now()
+        var ingHoy = 0.0; var gasHoy = 0.0; var hHoy = 0.0
+        var ing7 = 0.0; var gas7 = 0.0; var h7 = 0.0
+        for (i in 0 until datos.length()) {
+            val r = datos.getJSONObject(i)
+            val f = LocalDate.parse(r.getString("fecha"))
+            val gi = r.optDouble("ingreso", 0.0)
+            val gh = r.optDouble("horas", 0.0)
+            var gg = 0.0
+            val gs = r.optJSONArray("gastos") ?: JSONArray()
+            for (j in 0 until gs.length()) gg += gs.getJSONObject(j).optDouble("monto", 0.0)
+            if (f == hoy) {
+                ingHoy += gi; gasHoy += gg; hHoy += gh
+            }
+            if (!f.isBefore(hoy.minusDays(6)) && !f.isAfter(hoy)) {
+                ing7 += gi; gas7 += gg; h7 += gh
+            }
+        }
+        val netoHoy = ingHoy - gasHoy
+        val neto7 = ing7 - gas7
+        val porHoraHoy = if (hHoy > 0) m(netoHoy / hHoy) else "N/A"
+        val porHora7 = if (h7 > 0) m(neto7 / h7) else "N/A"
+        return "HOY: neto ${m(netoHoy)}, ingresos ${m(ingHoy)}, gastos ${m(gasHoy)}, horas ${"%.1f".format(hHoy)}, $/h $porHoraHoy | " +
+            "7 DIAS: neto ${m(neto7)}, ingresos ${m(ing7)}, gastos ${m(gas7)}, horas ${"%.1f".format(h7)}, $/h $porHora7"
+    }
 
     private fun desc(r: JSONObject): String {
         val gs = r.getJSONArray("gastos")
@@ -116,6 +179,12 @@ class MainActivity : Activity() {
 
     private fun render() {
         content.removeAllViews()
+        if (vista == "chat") {
+            fabBtn?.visibility = View.GONE
+            renderChat()
+            return
+        }
+        fabBtn?.visibility = View.VISIBLE
         val hoy = LocalDate.now()
         val nombre = prefs.getString("nombre", "") ?: ""
         val head = LinearLayout(this)
@@ -123,7 +192,12 @@ class MainActivity : Activity() {
         hc.addView(tv(hoy.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", es)).replaceFirstChar { it.uppercase() }, 14f, MUTE))
         hc.addView(tv(if (nombre.isEmpty()) "Hola" else "Hola, $nombre", 26f, INK, true))
         head.addView(hc, LinearLayout.LayoutParams(0, WRAP, 1f))
-        head.addView(tv("⚙", 24f, MUTE).apply { setPadding(dp(12), dp(6), dp(4), dp(6)); setOnClickListener { ajustes() } })
+        head.addView(tv("Chat", 15f, BG, true).apply {
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = rd(ACC, 18)
+            setOnClickListener { vista = "chat"; render() }
+        }, LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) })
+        head.addView(tv("⚙", 24f, MUTE).apply { setPadding(dp(10), dp(6), dp(4), dp(6)); setOnClickListener { ajustes() } })
         content.addView(head, lp())
 
         val tabs = LinearLayout(this)
@@ -186,12 +260,62 @@ class MainActivity : Activity() {
         val c3 = card("Jornadas")
         if (rows.isEmpty()) c3.addView(tv("Toca + para registrar tu primera jornada.", 15f, MUTE), lp(top = 8))
         for ((i, r) in rows) {
-            val row = col().apply { setPadding(0, dp(10), 0, dp(4)); setOnClickListener { confirmarBorrar(i) } }
+            val row = col().apply { setPadding(0, dp(10), 0, dp(4)); setOnClickListener { opcionesJornada(i) } }
             row.addView(tv(LocalDate.parse(r.getString("fecha")).format(DateTimeFormatter.ofPattern("d MMM", es)), 13f, MUTE))
             row.addView(tv(desc(r), 15f))
             c3.addView(row, lp())
         }
-        if (rows.isNotEmpty()) c3.addView(tv("Toca una jornada para borrarla.", 12f, MUTE), lp(top = 8))
+        if (rows.isNotEmpty()) c3.addView(tv("Toca una jornada para editarla o borrarla.", 12f, MUTE), lp(top = 8))
+    }
+
+    private fun opcionesJornada(i: Int) {
+        if (i !in 0 until datos.length()) return
+        AlertDialog.Builder(this)
+            .setTitle("Jornada")
+            .setItems(arrayOf("Editar", "Borrar")) { _, which ->
+                if (which == 0) editarJornada(i) else confirmarBorrar(i)
+            }.show()
+    }
+
+    private fun editarJornada(i: Int) {
+        val r = datos.getJSONObject(i)
+        val gs = r.optJSONArray("gastos") ?: JSONArray()
+        val primerGasto = if (gs.length() > 0) gs.getJSONObject(0) else JSONObject()
+        val box = col().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
+        box.addView(tv("Editar jornada", 18f, INK, true))
+        val fEt = campo("Fecha (AAAA-MM-DD)", r.optString("fecha", LocalDate.now().toString()))
+        val pEt = campo("Plataforma", r.optString("plataforma", "Otra"))
+        val hEt = campo("Horas", r.optDouble("horas", 0.0).toString())
+        val iEt = campo("Ingreso", r.optDouble("ingreso", 0.0).toInt().toString())
+        val cEt = campo("Categoría gasto (ej. gasolina)", primerGasto.optString("categoria", "gasolina"))
+        val gEt = campo("Monto gasto", primerGasto.optDouble("monto", 0.0).toInt().toString())
+        box.addView(fEt, lp(top = 10)); box.addView(pEt, lp(top = 8)); box.addView(hEt, lp(top = 8))
+        box.addView(iEt, lp(top = 8)); box.addView(cEt, lp(top = 8)); box.addView(gEt, lp(top = 8))
+        val dlg = AlertDialog.Builder(this).setView(box).create()
+        box.addView(pill("Guardar cambios", ACC, BG) {
+            val fechaStr = try { LocalDate.parse(fEt.text.toString().trim()).toString() } catch (e: Exception) { r.optString("fecha", LocalDate.now().toString()) }
+            val platStr = pEt.text.toString().trim().ifEmpty { "Otra" }.take(20)
+            val horasVal = hEt.text.toString().replace(",", ".").trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val ingVal = iEt.text.toString().replace(".", "").replace(",", "").trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val catStr = cEt.text.toString().trim().lowercase().ifEmpty { "otro" }
+            val gastoVal = gEt.text.toString().replace(".", "").replace(",", "").trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val nuevosGastos = JSONArray()
+            if (gastoVal > 0.0) {
+                nuevosGastos.put(JSONObject().put("categoria", catStr).put("monto", gastoVal))
+            }
+            val actualizado = JSONObject()
+                .put("fecha", fechaStr)
+                .put("plataforma", platStr)
+                .put("horas", horasVal)
+                .put("ingreso", ingVal)
+                .put("gastos", nuevosGastos)
+            datos.put(i, actualizado)
+            save()
+            dlg.dismiss()
+            render()
+        }, lp(top = 14))
+        dlg.window?.setBackgroundDrawable(rd(CARD, 24))
+        dlg.show()
     }
 
     private fun confirmarBorrar(i: Int) {
@@ -200,7 +324,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancelar", null).show()
     }
 
-    private fun entender(t: String, ok: (JSONArray) -> Unit, fail: (String) -> Unit) {
+    private fun entender(t: String, ok: (JSONArray, String?) -> Unit, fail: (String) -> Unit) {
         val url = prefs.getString("url", "") ?: ""
         val tok = prefs.getString("tok", "") ?: ""
         if (url.isEmpty() || tok.isEmpty()) { fail("Primero pon la dirección y la clave en Ajustes (el engranaje de arriba)."); return }
@@ -210,11 +334,17 @@ class MainActivity : Activity() {
                 c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
                 c.setRequestProperty("content-type", "application/json")
                 c.setRequestProperty("x-app-token", tok)
-                c.outputStream.use { it.write(JSONObject().put("text", t).put("today", LocalDate.now().toString()).toString().toByteArray()) }
+                val payload = JSONObject()
+                    .put("text", t)
+                    .put("today", LocalDate.now().toString())
+                    .put("resumen", resumenActualTexto())
+                    .put("nombre", prefs.getString("nombre", "") ?: "")
+                c.outputStream.use { it.write(payload.toString().toByteArray()) }
                 val code = c.responseCode
                 val body = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
                 if (code !in 200..299) throw Exception(if (code == 401) "La clave o la dirección no coinciden." else "Error $code: " + body.take(140))
-                val regs = JSONObject(body).getJSONArray("registros")
+                val respObj = JSONObject(body)
+                val regs = respObj.optJSONArray("registros") ?: JSONArray()
                 val out = JSONArray()
                 for (i in 0 until regs.length()) {
                     val r = regs.getJSONObject(i)
@@ -232,15 +362,111 @@ class MainActivity : Activity() {
                         .put("horas", r.optDouble("horas", 0.0).coerceAtLeast(0.0)).put("ingreso", ing).put("gastos", gs))
                 }
                 if (out.length() == 0) throw Exception("No encontré montos. Di cuánto ganaste o gastaste.")
-                runOnUiThread { ok(out) }
+                val nota = respObj.optString("mensaje_mentor", respObj.optString("reply", "")).trim().ifEmpty { null }
+                runOnUiThread { ok(out, nota) }
             } catch (e: Exception) {
                 runOnUiThread { fail(e.message ?: "Error de conexión") }
             }
         }.start()
     }
 
+    private fun enviarChat(mensaje: String, ok: (String) -> Unit, fail: (String) -> Unit) {
+        val url = prefs.getString("url", "") ?: ""
+        val tok = prefs.getString("tok", "") ?: ""
+        if (url.isEmpty() || tok.isEmpty()) { fail("Primero pon la dirección y la clave en Ajustes (el engranaje de arriba)."); return }
+        Thread {
+            try {
+                val c = URL(url).openConnection() as HttpURLConnection
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 60000
+                c.setRequestProperty("content-type", "application/json")
+                c.setRequestProperty("x-app-token", tok)
+                val payload = JSONObject()
+                    .put("mode", "chat")
+                    .put("text", mensaje)
+                    .put("today", LocalDate.now().toString())
+                    .put("resumen", resumenActualTexto())
+                    .put("nombre", prefs.getString("nombre", "") ?: "")
+                    .put("history", historialRecienteJson(12))
+                c.outputStream.use { it.write(payload.toString().toByteArray()) }
+                val code = c.responseCode
+                val body = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
+                if (code !in 200..299) throw Exception(if (code == 401) "La clave o la dirección no coinciden." else "Error $code: " + body.take(140))
+                val obj = JSONObject(body)
+                val reply = obj.optString("reply", obj.optString("mensaje_mentor", obj.optString("message", ""))).trim()
+                if (reply.isEmpty()) throw Exception("El servidor respondió vacío en modo chat.")
+                runOnUiThread { ok(reply) }
+            } catch (e: Exception) {
+                runOnUiThread { fail(e.message ?: "Error de conexión") }
+            }
+        }.start()
+    }
+
+    private fun renderChat() {
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(tv("← Volver", 15f, ACC, true).apply {
+            setPadding(0, dp(6), dp(14), dp(6))
+            setOnClickListener { vista = "home"; render() }
+        })
+        top.addView(tv("Chat", 22f, INK, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        top.addView(tv("Borrar", 13f, MUTE).apply {
+            setPadding(dp(8), dp(6), dp(4), dp(6))
+            setOnClickListener {
+                AlertDialog.Builder(this)
+                    .setTitle("¿Borrar conversación guardada?")
+                    .setPositiveButton("Borrar") { _, _ -> chatHist = JSONArray(); saveChat(); render() }
+                    .setNegativeButton("Cancelar", null).show()
+            }
+        })
+        content.addView(top, lp())
+
+        content.addView(tv("Te habla según tus números: ${resumenActualTexto()}", 12f, MUTE), lp(top = 8))
+
+        val msgsBox = col()
+        if (chatHist.length() == 0) {
+            msgsBox.addView(tv("Aún no hay mensajes guardados. Escríbele aquí abajo para hablar, pedir consejos o que te cante la tabla según tu jornada.", 14f, MUTE), lp(top = 14))
+        } else {
+            for (i in 0 until chatHist.length()) {
+                val mItem = chatHist.getJSONObject(i)
+                val esUsuario = mItem.optString("rol", "user") == "user"
+                val burbuja = col().apply {
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    background = rd(if (esUsuario) 0xFF23323E.toInt() else CARD, 16)
+                }
+                burbuja.addView(tv(if (esUsuario) "Tú" else "Asistente", 12f, if (esUsuario) ACC else IN, true))
+                burbuja.addView(tv(mItem.optString("texto", ""), 15f, INK), lp(top = 4))
+                msgsBox.addView(burbuja, lp(top = 10))
+            }
+        }
+        content.addView(msgsBox, lp(top = 10))
+
+        val entrada = campo("Escríbele aquí...").apply { minLines = 2; gravity = Gravity.TOP }
+        val estadoChat = tv("", 13f, MUTE)
+        val btnEnviar = pill("Enviar", ACC, BG) {}
+        btnEnviar.setOnClickListener {
+            val texto = entrada.text.toString().trim()
+            if (texto.isEmpty()) return@setOnClickListener
+            agregarMensajeChat("user", texto)
+            entrada.setText("")
+            estadoChat.text = "Pensando..."
+            estadoChat.setTextColor(MUTE)
+            btnEnviar.isEnabled = false
+            render()
+            enviarChat(texto, { respuesta ->
+                agregarMensajeChat("assistant", respuesta)
+                render()
+            }, { err ->
+                estadoChat.text = err
+                estadoChat.setTextColor(OUT)
+                btnEnviar.isEnabled = true
+                render()
+            })
+        }
+        content.addView(estadoChat, lp(top = 10))
+        content.addView(entrada, lp(top = 6))
+        content.addView(btnEnviar, lp(top = 12))
+    }
+
     private fun abrirRegistro() {
-        pend = JSONArray()
         val box = col().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
         box.addView(tv("Cuéntame tu jornada", 18f, INK, true))
         val et = campo("Ej: hoy inDrive de 2 a 8, hice 120 mil, gasolina 25 mil").apply { minLines = 3; gravity = Gravity.TOP }
@@ -249,34 +475,22 @@ class MainActivity : Activity() {
         box.addView(st, lp(top = 10))
         val dlg = AlertDialog.Builder(this).setView(box).create()
         val b1 = pill("Registrar", ACC, BG) {}
-        val b2 = pill("Corregir", CARD, INK) {}
-        b2.visibility = View.GONE
-        b2.setOnClickListener {
-            pend = JSONArray(); et.visibility = View.VISIBLE
-            st.text = ""; st.textSize = 14f; st.setTextColor(MUTE)
-            b1.text = "Registrar"; b2.visibility = View.GONE
-        }
         b1.setOnClickListener {
-            if (pend.length() == 0) {
-                val t = et.text.toString().trim()
-                if (t.isEmpty()) return@setOnClickListener
-                st.text = "Entendiendo..."; st.setTextColor(MUTE); b1.isEnabled = false
-                entender(t, { out ->
-                    pend = out
-                    et.visibility = View.GONE
-                    val sb = StringBuilder("Entendí esto:\n")
-                    for (i in 0 until out.length()) sb.append("• ").append(desc(out.getJSONObject(i))).append("\n")
-                    st.text = sb.toString().trim(); st.setTextColor(INK); st.textSize = 16f
-                    b1.text = "Guardar"; b1.isEnabled = true; b2.visibility = View.VISIBLE
-                }, { e -> st.text = e; st.setTextColor(OUT); b1.isEnabled = true })
-            } else {
-                for (i in 0 until pend.length()) datos.put(pend.getJSONObject(i))
-                pend = JSONArray(); save(); dlg.dismiss(); render()
-            }
+            val t = et.text.toString().trim()
+            if (t.isEmpty()) return@setOnClickListener
+            st.text = "Anotando..."; st.setTextColor(MUTE); b1.isEnabled = false
+            entender(t, { out, nota ->
+                for (i in 0 until out.length()) datos.put(out.getJSONObject(i))
+                save()
+                agregarMensajeChat("user", "Jornada registrada: $t")
+                if (nota != null) {
+                    agregarMensajeChat("assistant", nota)
+                }
+                dlg.dismiss()
+                render()
+            }, { e -> st.text = e; st.setTextColor(OUT); b1.isEnabled = true })
         }
         box.addView(b1, lp(top = 14))
-        box.addView(b2, lp(top = 6))
-        dlg.setOnDismissListener { pend = JSONArray() }
         dlg.window?.setBackgroundDrawable(rd(CARD, 24))
         dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         dlg.show()
