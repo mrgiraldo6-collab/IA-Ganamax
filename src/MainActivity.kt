@@ -1,8 +1,9 @@
-
 package com.miscuentas
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,6 +18,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -35,6 +37,7 @@ class MainActivity : Activity() {
     private var periodo = "hoy"
     private var vista = "home"
     private var escribiendoChat = false
+    private var hayRespuestaNuevaChat = false
     private val cop = NumberFormat.getCurrencyInstance(Locale("es", "CO")).apply { maximumFractionDigits = 0 }
     private val es = Locale("es", "CO")
     private val BG = 0xFF0F1418.toInt()
@@ -304,6 +307,7 @@ class MainActivity : Activity() {
 
     private fun render() {
         if (vista == "chat") {
+            hayRespuestaNuevaChat = false
             fabBtn?.visibility = View.GONE
             homeScroll.visibility = View.GONE
             if (rootFrame.childCount > 2) {
@@ -325,10 +329,16 @@ class MainActivity : Activity() {
         hc.addView(tv(hoy.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", es)).replaceFirstChar { it.uppercase() }, 14f, MUTE))
         hc.addView(tv(if (nombre.isEmpty()) "Hola" else "Hola, $nombre", 26f, INK, true))
         head.addView(hc, LinearLayout.LayoutParams(0, WRAP, 1f))
-        head.addView(tv("Chat", 15f, BG, true).apply {
+        val textoBtnChat = when {
+            escribiendoChat -> "Chat..."
+            hayRespuestaNuevaChat -> "Chat •"
+            else -> "Chat"
+        }
+        val bgBtnChat = if (hayRespuestaNuevaChat) IN else ACC
+        head.addView(tv(textoBtnChat, 15f, BG, true).apply {
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = rd(ACC, 18)
-            setOnClickListener { vista = "chat"; render() }
+            background = rd(bgBtnChat, 18)
+            setOnClickListener { vista = "chat"; hayRespuestaNuevaChat = false; render() }
         }, LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) })
         head.addView(tv("⚙", 24f, MUTE).apply { setPadding(dp(10), dp(6), dp(4), dp(6)); setOnClickListener { ajustes() } })
         content.addView(head, lp())
@@ -460,8 +470,9 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val c = URL(url).openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10000; c.readTimeout = 18000
                 c.setRequestProperty("content-type", "application/json")
+                c.setRequestProperty("Connection", "close")
                 c.setRequestProperty("x-app-token", tok)
                 val payload = JSONObject()
                     .put("text", t)
@@ -507,8 +518,9 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val c = URL(url).openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10000; c.readTimeout = 18000
                 c.setRequestProperty("content-type", "application/json")
+                c.setRequestProperty("Connection", "close")
                 c.setRequestProperty("x-app-token", tok)
                 val payload = JSONObject()
                     .put("mode", "chat")
@@ -586,7 +598,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("¿Borrar conversación guardada?")
-                    .setPositiveButton("Borrar") { _, _ -> chatHist = JSONArray(); escribiendoChat = false; saveChat(); render() }
+                    .setPositiveButton("Borrar") { _, _ -> chatHist = JSONArray(); escribiendoChat = false; hayRespuestaNuevaChat = false; saveChat(); render() }
                     .setNegativeButton("Cancelar", null).show()
             }
         }
@@ -646,10 +658,16 @@ class MainActivity : Activity() {
                 }
                 agregarMensajeChat("assistant", respuesta)
                 escribiendoChat = false
+                if (vista != "chat") {
+                    hayRespuestaNuevaChat = true
+                }
                 if (vista == "chat") render()
             }, { err ->
                 agregarMensajeChat("assistant", "No pude responder ahorita: $err")
                 escribiendoChat = false
+                if (vista != "chat") {
+                    hayRespuestaNuevaChat = true
+                }
                 if (vista == "chat") render()
             })
         }
@@ -784,6 +802,11 @@ class MainActivity : Activity() {
                 .apply()
             dlg.dismiss(); render()
         }, lp(top = 14))
+        box.addView(pill("Copiar respaldo de datos", BG, ACC) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("ganamax_respaldo", datos.toString()))
+            Toast.makeText(this@MainActivity, "Respaldo copiado al portapapeles", Toast.LENGTH_SHORT).show()
+        }, lp(top = 8))
         dlg.window?.setBackgroundDrawable(rd(CARD, 24))
         dlg.show()
     }
