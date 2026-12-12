@@ -29,7 +29,7 @@ class MainActivity : Activity() {
     private var datos = JSONArray()
     private var chatHist = JSONArray()
     private var periodo = "hoy"
-    private var vista = "home" // "home" o "chat"
+    private var vista = "home"
     private val cop = NumberFormat.getCurrencyInstance(Locale("es", "CO")).apply { maximumFractionDigits = 0 }
     private val es = Locale("es", "CO")
     private val BG = 0xFF0F1418.toInt()
@@ -270,7 +270,7 @@ class MainActivity : Activity() {
 
     private fun opcionesJornada(i: Int) {
         if (i !in 0 until datos.length()) return
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this@MainActivity)
             .setTitle("Jornada")
             .setItems(arrayOf("Editar", "Borrar")) { _, which ->
                 if (which == 0) editarJornada(i) else confirmarBorrar(i)
@@ -291,7 +291,7 @@ class MainActivity : Activity() {
         val gEt = campo("Monto gasto", primerGasto.optDouble("monto", 0.0).toInt().toString())
         box.addView(fEt, lp(top = 10)); box.addView(pEt, lp(top = 8)); box.addView(hEt, lp(top = 8))
         box.addView(iEt, lp(top = 8)); box.addView(cEt, lp(top = 8)); box.addView(gEt, lp(top = 8))
-        val dlg = AlertDialog.Builder(this).setView(box).create()
+        val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
         box.addView(pill("Guardar cambios", ACC, BG) {
             val fechaStr = try { LocalDate.parse(fEt.text.toString().trim()).toString() } catch (e: Exception) { r.optString("fecha", LocalDate.now().toString()) }
             val platStr = pEt.text.toString().trim().ifEmpty { "Otra" }.take(20)
@@ -319,7 +319,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmarBorrar(i: Int) {
-        AlertDialog.Builder(this).setTitle("¿Borrar esta jornada?")
+        AlertDialog.Builder(this@MainActivity).setTitle("¿Borrar esta jornada?")
             .setPositiveButton("Borrar") { _, _ -> datos.remove(i); save(); render() }
             .setNegativeButton("Cancelar", null).show()
     }
@@ -403,20 +403,22 @@ class MainActivity : Activity() {
 
     private fun renderChat() {
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.addView(tv("← Volver", 15f, ACC, true).apply {
+        val btnVolver = tv("← Volver", 15f, ACC, true).apply {
             setPadding(0, dp(6), dp(14), dp(6))
             setOnClickListener { vista = "home"; render() }
-        })
-        top.addView(tv("Chat", 22f, INK, true), LinearLayout.LayoutParams(0, WRAP, 1f))
-        top.addView(tv("Borrar", 13f, MUTE).apply {
+        }
+        val btnBorrar = tv("Borrar", 13f, MUTE).apply {
             setPadding(dp(8), dp(6), dp(4), dp(6))
             setOnClickListener {
-                AlertDialog.Builder(this)
+                AlertDialog.Builder(this@MainActivity)
                     .setTitle("¿Borrar conversación guardada?")
                     .setPositiveButton("Borrar") { _, _ -> chatHist = JSONArray(); saveChat(); render() }
                     .setNegativeButton("Cancelar", null).show()
             }
-        })
+        }
+        top.addView(btnVolver)
+        top.addView(tv("Chat", 22f, INK, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        top.addView(btnBorrar)
         content.addView(top, lp())
 
         content.addView(tv("Te habla según tus números: ${resumenActualTexto()}", 12f, MUTE), lp(top = 8))
@@ -473,7 +475,7 @@ class MainActivity : Activity() {
         box.addView(et, lp(top = 12))
         val st = tv("", 14f, MUTE)
         box.addView(st, lp(top = 10))
-        val dlg = AlertDialog.Builder(this).setView(box).create()
+        val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
         val b1 = pill("Registrar", ACC, BG) {}
         b1.setOnClickListener {
             val t = et.text.toString().trim()
@@ -501,7 +503,7 @@ class MainActivity : Activity() {
         box.addView(tv("Hola, ¿cómo te llamas?", 18f, INK, true))
         val et = campo("Tu nombre")
         box.addView(et, lp(top = 12))
-        val dlg = AlertDialog.Builder(this).setView(box).create()
+        val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
         box.addView(pill("Continuar", ACC, BG) {
             prefs.edit().putString("nombre", et.text.toString().trim()).apply(); dlg.dismiss(); render()
         }, lp(top = 14))
@@ -516,7 +518,7 @@ class MainActivity : Activity() {
         val u = campo("Dirección del Worker", prefs.getString("url", "") ?: "")
         val t = campo("Clave de la app (APP_TOKEN)", prefs.getString("tok", "") ?: "")
         box.addView(n, lp(top = 12)); box.addView(u, lp(top = 8)); box.addView(t, lp(top = 8))
-        val dlg = AlertDialog.Builder(this).setView(box).create()
+        val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
         box.addView(pill("Guardar", ACC, BG) {
             prefs.edit().putString("nombre", n.text.toString().trim()).putString("url", u.text.toString().trim())
                 .putString("tok", t.text.toString().trim()).apply()
