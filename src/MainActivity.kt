@@ -1,3 +1,4 @@
+
 package com.miscuentas
 
 import android.app.Activity
@@ -21,6 +22,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.NumberFormat
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
@@ -32,6 +34,7 @@ class MainActivity : Activity() {
     private var chatHist = JSONArray()
     private var periodo = "hoy"
     private var vista = "home"
+    private var escribiendoChat = false
     private val cop = NumberFormat.getCurrencyInstance(Locale("es", "CO")).apply { maximumFractionDigits = 0 }
     private val es = Locale("es", "CO")
     private val BG = 0xFF0F1418.toInt()
@@ -43,6 +46,8 @@ class MainActivity : Activity() {
     private val OUT = 0xFFFF7A66.toInt()
     private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     private val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var homeScroll: ScrollView
     private lateinit var content: LinearLayout
     private var fabBtn: TextView? = null
 
@@ -56,8 +61,8 @@ class MainActivity : Activity() {
         if (bold) setTypeface(null, Typeface.BOLD)
     }
     private fun pill(label: String, bg: Int, fg: Int, f: () -> Unit) = Button(this).apply {
-        text = label; isAllCaps = false; textSize = 16f; setTextColor(fg)
-        background = rd(bg, 24); stateListAnimator = null
+        text = label; isAllCaps = false; textSize = 15f; setTextColor(fg)
+        background = rd(bg, 20); stateListAnimator = null
         setOnClickListener { f() }
     }
     private fun campo(hint: String, valor: String = "") = EditText(this).apply {
@@ -93,11 +98,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         datos = try { JSONArray(prefs.getString("datos", "[]")) } catch (e: Exception) { JSONArray() }
         chatHist = try { JSONArray(prefs.getString("chat_hist", "[]")) } catch (e: Exception) { JSONArray() }
-        val frame = FrameLayout(this).apply { setBackgroundColor(BG) }
+        rootFrame = FrameLayout(this).apply { setBackgroundColor(BG) }
         content = col().apply { setPadding(dp(20), dp(44), dp(20), dp(110)) }
-        frame.addView(ScrollView(this).apply { addView(content) })
+        homeScroll = ScrollView(this).apply { addView(content) }
+        rootFrame.addView(homeScroll, FrameLayout.LayoutParams(MATCH, MATCH))
         val fab = TextView(this).apply {
             text = "+"; textSize = 32f; setTextColor(BG); gravity = Gravity.CENTER
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACC) }
@@ -105,12 +112,14 @@ class MainActivity : Activity() {
             setOnClickListener { abrirRegistro() }
         }
         fabBtn = fab
-        frame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(22), dp(28)) })
-        setContentView(frame)
+        rootFrame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(22), dp(28)) })
+        setContentView(rootFrame)
+        actualizarCortesGuardados()
         render()
         if (prefs.getString("nombre", "").isNullOrEmpty() || prefs.getString("plataformas", "").isNullOrEmpty()) {
             pedirNombre()
         } else {
+            revisarAvisoCortePeriodico()
             revisarSaludoPorHora()
         }
     }
@@ -124,8 +133,119 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun save() { prefs.edit().putString("datos", datos.toString()).apply() }
+    private fun save() {
+        prefs.edit().putString("datos", datos.toString()).apply()
+        actualizarCortesGuardados()
+    }
+
     private fun saveChat() { prefs.edit().putString("chat_hist", chatHist.toString()).apply() }
+
+    private fun enPeriodo(fecha: LocalDate, hoy: LocalDate, clavePeriodo: String): Boolean {
+        return when (clavePeriodo) {
+            "hoy" -> fecha == hoy
+            "semana" -> {
+                val inicioSemana = hoy.with(DayOfWeek.MONDAY)
+                val finSemana = inicioSemana.plusDays(6)
+                !fecha.isBefore(inicioSemana) && !fecha.isAfter(finSemana)
+            }
+            "quincena" -> {
+                if (fecha.year != hoy.year || fecha.month != hoy.month) return false
+                if (hoy.dayOfMonth <= 15) fecha.dayOfMonth <= 15 else fecha.dayOfMonth >= 16
+            }
+            "mes" -> fecha.year == hoy.year && fecha.month == hoy.month
+            else -> fecha == hoy
+        }
+    }
+
+    private fun calcularTotalesPeriodo(hoy: LocalDate, clavePeriodo: String): JSONObject {
+        var ing = 0.0
+        var gas = 0.0
+        var h = 0.0
+        for (i in 0 until datos.length()) {
+            val r = datos.getJSONObject(i)
+            val f = LocalDate.parse(r.getString("fecha"))
+            if (!enPeriodo(f, hoy, clavePeriodo)) continue
+            ing += r.optDouble("ingreso", 0.0)
+            h += r.optDouble("horas", 0.0)
+            val gs = r.optJSONArray("gastos") ?: JSONArray()
+            for (j in 0 until gs.length()) {
+                gas += gs.getJSONObject(j).optDouble("monto", 0.0)
+            }
+        }
+        val neto = ing - gas
+        val porHora = if (h > 0.0) neto / h else 0.0
+        return JSONObject()
+            .put("fecha_corte", hoy.toString())
+            .put("periodo", clavePeriodo)
+            .put("ingresos", ing)
+            .put("gastos", gas)
+            .put("neto", neto)
+            .put("horas", h)
+            .put("por_hora", porHora)
+    }
+
+    private fun actualizarCortesGuardados() {
+        val hoy = LocalDate.now()
+        val cortes = JSONObject()
+            .put("semanal", calcularTotalesPeriodo(hoy, "semana"))
+            .put("quincenal", calcularTotalesPeriodo(hoy, "quincena"))
+            .put("mensual", calcularTotalesPeriodo(hoy, "mes"))
+        prefs.edit().putString("cortes_guardados", cortes.toString()).apply()
+    }
+
+    private fun revisarAvisoCortePeriodico() {
+        val hoy = LocalDate.now()
+        val ultimoDiaMes = hoy.lengthOfMonth()
+        val esDomingo = hoy.dayOfWeek == DayOfWeek.SUNDAY
+        val esQuince = hoy.dayOfMonth == 15
+        val esFinMes = hoy.dayOfMonth == ultimoDiaMes
+
+        val eventos = mutableListOf<Pair<String, String>>()
+        if (esDomingo) {
+            val s = calcularTotalesPeriodo(hoy, "semana")
+            val hS = s.optDouble("horas", 0.0)
+            val xHora = if (hS > 0.0) "${m(s.optDouble("por_hora", 0.0))}/h" else "sin horas"
+            eventos.add("Cierre semanal (Domingo)" to "Esta semana llevas neto ${m(s.optDouble("neto", 0.0))} (ingresos ${m(s.optDouble("ingresos", 0.0))}, gastos ${m(s.optDouble("gastos", 0.0))}, ${"%.1f".format(hS)} h, $xHora).")
+        }
+        if (esQuince) {
+            val q = calcularTotalesPeriodo(hoy, "quincena")
+            val hQ = q.optDouble("horas", 0.0)
+            val xHora = if (hQ > 0.0) "${m(q.optDouble("por_hora", 0.0))}/h" else "sin horas"
+            eventos.add("Cierre de quincena (Día 15)" to "Esta quincena llevas neto ${m(q.optDouble("neto", 0.0))} (ingresos ${m(q.optDouble("ingresos", 0.0))}, gastos ${m(q.optDouble("gastos", 0.0))}, ${"%.1f".format(hQ)} h, $xHora).")
+        }
+        if (esFinMes) {
+            val me = calcularTotalesPeriodo(hoy, "mes")
+            val hM = me.optDouble("horas", 0.0)
+            val xHora = if (hM > 0.0) "${m(me.optDouble("por_hora", 0.0))}/h" else "sin horas"
+            eventos.add("Cierre de mes (Último día)" to "Este mes cerraste neto ${m(me.optDouble("neto", 0.0))} (ingresos ${m(me.optDouble("ingresos", 0.0))}, gastos ${m(me.optDouble("gastos", 0.0))}, ${"%.1f".format(hM)} h, $xHora).")
+        }
+        if (eventos.isEmpty()) return
+
+        val claveHoy = hoy.toString()
+        if (prefs.getString("ultimo_aviso_corte", "") == claveHoy) return
+        prefs.edit().putString("ultimo_aviso_corte", claveHoy).apply()
+
+        val nombre = (prefs.getString("nombre", "") ?: "").ifEmpty { "parcero" }
+        val cuerpo = eventos.joinToString("\n\n") { (titulo, detalle) -> "• $titulo:\n$detalle" }
+        val resumenCorto = eventos.joinToString(" | ") { "${it.first}: ${it.second}" }
+
+        val box = col().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
+        box.addView(tv("Aviso de cierre para $nombre", 18f, ACC, true))
+        box.addView(tv(cuerpo, 14f, INK), lp(top = 10))
+        val dlg = AlertDialog.Builder(this@MainActivity).setView(box).create()
+        box.addView(pill("Que me diga qué tal voy en el chat", ACC, BG) {
+            dlg.dismiss()
+            agregarMensajeChat("assistant", "Corte guardado ($hoy): $resumenCorto")
+            vista = "chat"
+            render()
+        }, lp(top = 14))
+        box.addView(tv("Listo", 14f, MUTE).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(2))
+            setOnClickListener { dlg.dismiss() }
+        }, lp(top = 4))
+        dlg.window?.setBackgroundDrawable(rd(CARD, 24))
+        dlg.show()
+    }
 
     private fun agregarMensajeChat(rol: String, texto: String) {
         val limpio = texto.trim()
@@ -151,31 +271,28 @@ class MainActivity : Activity() {
 
     private fun resumenActualTexto(): String {
         val hoy = LocalDate.now()
-        var ingHoy = 0.0; var gasHoy = 0.0; var hHoy = 0.0
-        var ing7 = 0.0; var gas7 = 0.0; var h7 = 0.0
-        for (i in 0 until datos.length()) {
-            val r = datos.getJSONObject(i)
-            val f = LocalDate.parse(r.getString("fecha"))
-            val gi = r.optDouble("ingreso", 0.0)
-            val gh = r.optDouble("horas", 0.0)
-            var gg = 0.0
-            val gs = r.optJSONArray("gastos") ?: JSONArray()
-            for (j in 0 until gs.length()) gg += gs.getJSONObject(j).optDouble("monto", 0.0)
-            if (f == hoy) {
-                ingHoy += gi; gasHoy += gg; hHoy += gh
-            }
-            if (!f.isBefore(hoy.minusDays(6)) && !f.isAfter(hoy)) {
-                ing7 += gi; gas7 += gg; h7 += gh
-            }
-        }
-        val netoHoy = ingHoy - gasHoy
-        val neto7 = ing7 - gas7
-        val porHoraHoy = if (hHoy > 0) m(netoHoy / hHoy) else "N/A"
-        val porHora7 = if (h7 > 0) m(neto7 / h7) else "N/A"
+        val tHoy = calcularTotalesPeriodo(hoy, "hoy")
+        val tSem = calcularTotalesPeriodo(hoy, "semana")
+        val tQuin = calcularTotalesPeriodo(hoy, "quincena")
+        val tMes = calcularTotalesPeriodo(hoy, "mes")
+
+        val hHoy = tHoy.optDouble("horas", 0.0)
+        val hSem = tSem.optDouble("horas", 0.0)
+        val hQuin = tQuin.optDouble("horas", 0.0)
+        val hMes = tMes.optDouble("horas", 0.0)
+
+        val xHHoy = if (hHoy > 0.0) "${m(tHoy.optDouble("por_hora", 0.0))}/h" else "N/A"
+        val xHSem = if (hSem > 0.0) "${m(tSem.optDouble("por_hora", 0.0))}/h" else "N/A"
+        val xHQuin = if (hQuin > 0.0) "${m(tQuin.optDouble("por_hora", 0.0))}/h" else "N/A"
+        val xHMes = if (hMes > 0.0) "${m(tMes.optDouble("por_hora", 0.0))}/h" else "N/A"
+
         val plats = prefs.getString("plataformas", "") ?: ""
         val prefPlat = if (plats.isNotEmpty()) "PLATAFORMAS: $plats | " else ""
-        return prefPlat + "HOY: neto ${m(netoHoy)}, ingresos ${m(ingHoy)}, gastos ${m(gasHoy)}, horas ${"%.1f".format(hHoy)}, $/h $porHoraHoy | " +
-            "7 DIAS: neto ${m(neto7)}, ingresos ${m(ing7)}, gastos ${m(gas7)}, horas ${"%.1f".format(h7)}, $/h $porHora7"
+        return prefPlat +
+            "HOY: neto ${m(tHoy.optDouble("neto", 0.0))}, ing ${m(tHoy.optDouble("ingresos", 0.0))}, gas ${m(tHoy.optDouble("gastos", 0.0))}, h ${"%.1f".format(hHoy)}, $xHHoy | " +
+            "SEM: neto ${m(tSem.optDouble("neto", 0.0))}, h ${"%.1f".format(hSem)}, $xHSem | " +
+            "QUIN: neto ${m(tQuin.optDouble("neto", 0.0))}, h ${"%.1f".format(hQuin)}, $xHQuin | " +
+            "MES: neto ${m(tMes.optDouble("neto", 0.0))}, h ${"%.1f".format(hMes)}, $xHMes"
     }
 
     private fun desc(r: JSONObject): String {
@@ -186,13 +303,21 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        content.removeAllViews()
         if (vista == "chat") {
             fabBtn?.visibility = View.GONE
-            renderChat()
+            homeScroll.visibility = View.GONE
+            if (rootFrame.childCount > 2) {
+                rootFrame.removeViews(2, rootFrame.childCount - 2)
+            }
+            rootFrame.addView(buildChatScreen(), FrameLayout.LayoutParams(MATCH, MATCH))
             return
         }
+        if (rootFrame.childCount > 2) {
+            rootFrame.removeViews(2, rootFrame.childCount - 2)
+        }
+        homeScroll.visibility = View.VISIBLE
         fabBtn?.visibility = View.VISIBLE
+        content.removeAllViews()
         val hoy = LocalDate.now()
         val nombre = prefs.getString("nombre", "") ?: ""
         val head = LinearLayout(this)
@@ -209,12 +334,12 @@ class MainActivity : Activity() {
         content.addView(head, lp())
 
         val tabs = LinearLayout(this)
-        for ((k, l) in listOf("hoy" to "Hoy", "semana" to "7 días", "mes" to "Este mes")) {
+        for ((k, l) in listOf("hoy" to "Hoy", "semana" to "Semana", "quincena" to "Quincena", "mes" to "Mes")) {
             val on = periodo == k
-            tabs.addView(tv(l, 14f, if (on) BG else MUTE, true).apply {
-                gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); background = rd(if (on) ACC else CARD, 20)
+            tabs.addView(tv(l, 13f, if (on) BG else MUTE, true).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9)); background = rd(if (on) ACC else CARD, 20)
                 setOnClickListener { periodo = k; render() }
-            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
         content.addView(tabs, lp(top = 16))
 
@@ -225,12 +350,7 @@ class MainActivity : Activity() {
         for (i in datos.length() - 1 downTo 0) {
             val r = datos.getJSONObject(i)
             val f = LocalDate.parse(r.getString("fecha"))
-            val ok = when (periodo) {
-                "hoy" -> f == hoy
-                "mes" -> f.year == hoy.year && f.month == hoy.month
-                else -> !f.isBefore(hoy.minusDays(6)) && !f.isAfter(hoy)
-            }
-            if (!ok) continue
+            if (!enPeriodo(f, hoy, periodo)) continue
             rows.add(i to r)
             val gi = r.getDouble("ingreso")
             ing += gi; h += r.getDouble("horas")
@@ -245,10 +365,11 @@ class MainActivity : Activity() {
             }
         }
         val neto = ing - gas
+        val porHoraStr = if (h > 0.0) "${m(neto / h)} / h" else "Sin horas"
         val hero = col().apply { setPadding(dp(18), dp(18), dp(18), dp(18)); background = rd(CARD, 24) }
         hero.addView(tv("Ganancia neta", 14f, MUTE))
         hero.addView(tv(m(neto), 44f, if (neto < 0) OUT else INK, true))
-        if (h > 0) hero.addView(tv("%.1f h trabajadas, %s por hora".format(h, m(neto / h)), 14f, MUTE))
+        hero.addView(tv("Por hora: $porHoraStr  •  %.1f h".format(h), 14f, ACC, true), lp(top = 4))
         val chips = LinearLayout(this)
         chips.addView(chip("Ingresos", m(ing), IN), LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
         chips.addView(chip("Gastos", m(gas), OUT), LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(6) })
@@ -434,7 +555,7 @@ class MainActivity : Activity() {
                 gastosArr.put(JSONObject().put("categoria", gCat).put("monto", gMonto))
             }
         }
-        if (ingVal <= 0.0 && gastosArr.length() == 0) return
+        if (ingVal <= 0.0 && gastosArr.length() == 0 && horasVal <= 0.0) return
         val nuevoReg = JSONObject()
             .put("fecha", fechaStr)
             .put("plataforma", platStr)
@@ -449,7 +570,12 @@ class MainActivity : Activity() {
         save()
     }
 
-    private fun renderChat() {
+    private fun buildChatScreen(): LinearLayout {
+        val screen = col().apply {
+            setBackgroundColor(BG)
+            setPadding(dp(16), dp(40), dp(16), dp(14))
+        }
+
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val btnVolver = tv("← Volver", 15f, ACC, true).apply {
             setPadding(0, dp(6), dp(14), dp(6))
@@ -460,20 +586,18 @@ class MainActivity : Activity() {
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("¿Borrar conversación guardada?")
-                    .setPositiveButton("Borrar") { _, _ -> chatHist = JSONArray(); saveChat(); render() }
+                    .setPositiveButton("Borrar") { _, _ -> chatHist = JSONArray(); escribiendoChat = false; saveChat(); render() }
                     .setNegativeButton("Cancelar", null).show()
             }
         }
         top.addView(btnVolver)
         top.addView(tv("Chat", 22f, INK, true), LinearLayout.LayoutParams(0, WRAP, 1f))
         top.addView(btnBorrar)
-        content.addView(top, lp())
+        screen.addView(top, lp())
 
-        content.addView(tv("Te habla según tus números: ${resumenActualTexto()}", 12f, MUTE), lp(top = 8))
-
-        val msgsBox = col()
+        val msgsBox = col().apply { setPadding(0, dp(8), 0, dp(12)) }
         if (chatHist.length() == 0) {
-            msgsBox.addView(tv("Aún no hay mensajes guardados. Escríbele aquí abajo para hablar, pedir consejos o que te cante la tabla según tu jornada.", 14f, MUTE), lp(top = 14))
+            msgsBox.addView(tv("Aún no hay mensajes guardados. Escríbele abajo para hablar o anotar tu jornada.", 14f, MUTE), lp(top = 12))
         } else {
             for (i in 0 until chatHist.length()) {
                 val mItem = chatHist.getJSONObject(i)
@@ -487,34 +611,54 @@ class MainActivity : Activity() {
                 msgsBox.addView(burbuja, lp(top = 10))
             }
         }
-        content.addView(msgsBox, lp(top = 10))
 
-        val entrada = campo("Escríbele aquí...").apply { minLines = 2; gravity = Gravity.TOP }
-        val estadoChat = tv("", 13f, MUTE)
+        val chatScroll = ScrollView(this).apply { addView(msgsBox) }
+        screen.addView(chatScroll, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(8) })
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+
+        val dock = col().apply {
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rd(CARD, 20)
+        }
+        val estadoEscribiendo = tv("Escribiendo...", 13f, ACC, true).apply {
+            visibility = if (escribiendoChat) View.VISIBLE else View.GONE
+            setPadding(dp(4), 0, dp(4), dp(4))
+        }
+        dock.addView(estadoEscribiendo, lp())
+
+        val rowInput = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
+        val entrada = campo("Escríbele aquí...").apply {
+            minLines = 1
+            maxLines = 4
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val btnEnviar = pill("Enviar", ACC, BG) {}
         btnEnviar.setOnClickListener {
             val texto = entrada.text.toString().trim()
             if (texto.isEmpty()) return@setOnClickListener
             agregarMensajeChat("user", texto)
             entrada.setText("")
-            estadoChat.text = "Pensando..."
-            estadoChat.setTextColor(MUTE)
-            btnEnviar.isEnabled = false
+            escribiendoChat = true
             render()
             enviarChat(texto, { respuesta, propSugerida ->
                 if (propSugerida != null) {
                     guardarDesdeChat(propSugerida)
                 }
                 agregarMensajeChat("assistant", respuesta)
-                render()
+                escribiendoChat = false
+                if (vista == "chat") render()
             }, { err ->
                 agregarMensajeChat("assistant", "No pude responder ahorita: $err")
-                render()
+                escribiendoChat = false
+                if (vista == "chat") render()
             })
         }
-        content.addView(estadoChat, lp(top = 10))
-        content.addView(entrada, lp(top = 6))
-        content.addView(btnEnviar, lp(top = 12))
+        rowInput.addView(entrada, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(8) })
+        rowInput.addView(btnEnviar, LinearLayout.LayoutParams(WRAP, WRAP))
+        dock.addView(rowInput, lp())
+
+        screen.addView(dock, lp(top = 8))
+        return screen
     }
 
     private fun abrirRegistro() {
@@ -578,6 +722,7 @@ class MainActivity : Activity() {
                 .apply()
             dlg.dismiss()
             render()
+            revisarAvisoCortePeriodico()
             revisarSaludoPorHora()
         }, lp(top = 14))
         dlg.window?.setBackgroundDrawable(rd(CARD, 24))
