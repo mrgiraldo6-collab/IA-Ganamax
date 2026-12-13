@@ -22,10 +22,14 @@ jobs:
         run: |
           mkdir -p ~/.android
           base64 -d debug.keystore.b64 > ~/.android/debug.keystore
-      - name: Huella de la llave
-        run: keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA256
       - name: Compilar
         run: gradle assembleDebug --no-daemon
+      - name: Firma real del APK
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)
+          APK=$(find build/outputs/apk/debug -name '*.apk' | head -1)
+          ${BT}apksigner verify --print-certs "$APK" | grep "SHA-256"
+          ${BT}aapt dump badging "$APK" | grep -o "versionCode='[0-9]*'"
       - name: Publicar APK
         env:
           GH_TOKEN: ${{ github.token }}
