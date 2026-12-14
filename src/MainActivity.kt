@@ -19,6 +19,13 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.view.ViewGroup
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.MobileAds
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -117,6 +124,7 @@ class MainActivity : Activity() {
         fabBtn = fab
         rootFrame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(22), dp(28)) })
         setContentView(rootFrame)
+        iniciarAnuncios()
         actualizarCortesGuardados()
         render()
         if (prefs.getString("nombre", "").isNullOrEmpty() || prefs.getString("plataformas", "").isNullOrEmpty()) {
@@ -134,6 +142,37 @@ class MainActivity : Activity() {
         } else {
             super.onBackPressed()
         }
+    }
+
+    // ID de PRUEBA de Google. Cámbialo por el tuyo solo cuando ya veas el anuncio de prueba.
+    private val BANNER_ID = "ca-app-pub-3940256099942544/6300978111"
+    private var adView: AdView? = null
+    private var adEstado = "Anuncio: cargando..."
+
+    private fun iniciarAnuncios() {
+        MobileAds.initialize(this) {}
+        val v = AdView(this)
+        v.setAdSize(AdSize.BANNER)
+        v.adUnitId = BANNER_ID
+        v.adListener = object : AdListener() {
+            override fun onAdLoaded() {
+                adEstado = "Anuncio: cargado"
+                if (vista == "home") render()
+            }
+            override fun onAdFailedToLoad(e: LoadAdError) {
+                adEstado = "Anuncio falló, código ${e.code}: ${e.message}"
+                if (vista == "home") render()
+            }
+        }
+        adView = v
+        v.loadAd(AdRequest.Builder().build())
+    }
+
+    private fun colocarBanner() {
+        val v = adView ?: return
+        (v.parent as? ViewGroup)?.removeView(v)
+        content.addView(v, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(16); gravity = Gravity.CENTER_HORIZONTAL })
+        content.addView(tv(adEstado, 12f, MUTE).apply { gravity = Gravity.CENTER }, lp(top = 4))
     }
 
     private fun save() {
@@ -468,6 +507,7 @@ class MainActivity : Activity() {
             c3.addView(row, lp())
         }
         if (rows.isNotEmpty()) c3.addView(tv("Toca una jornada para editarla o borrarla.", 12f, MUTE), lp(top = 8))
+        colocarBanner()
     }
 
     private fun opcionesJornada(i: Int) {
