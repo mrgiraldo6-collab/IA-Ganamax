@@ -145,7 +145,7 @@ class MainActivity : Activity() {
     }
 
     // ID de PRUEBA de Google. Cámbialo por el tuyo solo cuando ya veas el anuncio de prueba.
-    private val BANNER_ID = "ca-app-pub-3940256099942544/6300978111"
+    private val BANNER_ID = "ca-app-pub-7390447937302532/2974220372"
     private var adView: AdView? = null
     private var adEstado = "Anuncio: cargando..."
 
