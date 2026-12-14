@@ -11,15 +11,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Aplicar parche a la app
+      - name: Aplicar parches a la app
         run: |
-          if [ -f parche.py ]; then
-            python3 parche.py
-            git config user.name "github-actions"
-            git config user.email "github-actions@users.noreply.github.com"
-            git add src/MainActivity.kt
-            git diff --cached --quiet || (git commit -m "Aplicar parche: chat con memoria del dia y resumen completo" && git push)
-          fi
+          [ -f parche.py ] && python3 parche.py
+          [ -f parche_anuncios.py ] && python3 parche_anuncios.py
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add src/MainActivity.kt AndroidManifest.xml
+          git diff --cached --quiet || (git commit -m "Aplicar parches de la app" && git push)
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
